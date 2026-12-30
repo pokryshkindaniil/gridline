@@ -22,14 +22,15 @@ Sources run independently. A failure in one championship does not prevent the ot
 
 Sync favors preserving known-good data over accepting suspicious input.
 
-- Empty schedule results fail without changing stored sessions.
-- Results below `SYNC_MIN_RATIO` of the previous successful run fail.
+- Empty schedule results fail without changing stored sessions unless the adapter provides source-specific awaiting-publication evidence on a valid page; awaiting runs write no data and preserve existing rows/IDs.
+- Results below `SYNC_MIN_RATIO` of the stored baseline for the parsed season(s) fail; the baseline excludes events reported as awaiting, so mixed publication states do not trip false failures.
 - Parser issues quarantine the affected event while valid events continue.
 - A sharp session-count drop within one event suppresses cancellations for that event.
 - Missing future sessions are marked cancelled, never deleted.
 - Unknown circuit timezones quarantine the event; there is no UTC fallback.
+- Failed runs include the parser issue summary in `SourceRun.error` and `SourceRun.issues` for diagnostics.
 
-Every attempt creates a `SourceRun` with its mode, status, counts, duration, and issues. Fixture provenance is kept distinct from live provenance.
+Every attempt creates a `SourceRun` with its mode, status (`success`, `partial`, `awaiting_publication`, `failed`), counts, duration, and issues. Fixture provenance is kept distinct from live provenance. Fresh awaiting runs classify as `awaiting_publication` in source health; an awaiting run that ages past `SOURCE_HEALTHY_MAX_AGE_MINUTES` becomes `stale`, and a latest genuine failure still wins.
 
 ## Concurrency
 

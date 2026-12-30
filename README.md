@@ -22,7 +22,7 @@ IMSA support remains fixture-only and is intentionally hidden from the public pr
 
 - Tracks individual sessions rather than only race weekends.
 - Keeps stable session and calendar identities when times change.
-- Records schedule changes and exposes source freshness.
+- Records schedule changes and exposes source freshness, including explicit `awaiting_publication` states during the off-season without discarding existing data.
 - Publishes revocable iCalendar feeds with ETag support.
 - Shows teams, drivers, cars, and source provenance where official data is available.
 
