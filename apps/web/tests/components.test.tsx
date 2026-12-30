@@ -1,10 +1,15 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import RootLayout from "@/app/layout";
 import DriverCard from "@/components/DriverCard";
 import Footer from "@/components/Footer";
 import SessionRow from "@/components/SessionRow";
 import { flag, formatDateRange, formatTime, isoDay, timeAgo } from "@/lib/format";
 import type { Driver, Entry, SessionOut } from "@/lib/types";
+
+vi.mock("@/components/Header", () => ({ default: () => null }));
+vi.mock("@/components/TimezoneSync", () => ({ default: () => null }));
 
 const drv = (i: number): Driver => ({ slug: `d${i}`, first_name: `First${i}`, last_name: `Last${i}`, nationality_code: "GB", image_url: null });
 const entry = (n: number): Entry => ({ race_number: "50", vehicle: null, drivers: Array.from({ length: n }, (_, i) => drv(i)) });
@@ -49,6 +54,20 @@ describe("Footer", () => {
       .toHaveAttribute("href", "https://github.com/pokryshkindaniil/gridline");
     expect(screen.getByRole("link", { name: "GitHub" })).toHaveAttribute("target", "_blank");
     expect(screen.getByRole("link", { name: "GitHub" })).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("exposes a footer navigation landmark with the public product links", () => {
+    render(<Footer />);
+    const nav = screen.getByRole("navigation", { name: "Footer" });
+    expect(within(nav).getByRole("link", { name: "GitHub" })).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Data sources & health" })).toHaveAttribute("href", "/sources");
+    expect(within(nav).getByRole("link", { name: "Create a calendar" })).toHaveAttribute("href", "/calendar/create");
+  });
+
+  it("stays at the bottom of short pages through the full-height layout column", () => {
+    const html = renderToStaticMarkup(<RootLayout><p>Short page</p></RootLayout>);
+    expect(html).toContain('<body class="flex min-h-screen flex-col">');
+    expect(html).toContain('<main class="flex-1">');
   });
 });
 
