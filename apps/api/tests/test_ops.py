@@ -186,3 +186,23 @@ def test_production_refuses_a_missing_or_local_database_url():
     with _pytest.raises(ValueError, match="psycopg"):
         Settings(_env_file=None, database_url="postgresql://u:p@ep.neon.tech/gridline", **ok)
     assert Settings(_env_file=None, database_url="postgresql+psycopg://u:p@ep.neon.tech/gridline", **ok).environment == "production"
+
+
+def test_health_endpoints_report_awaiting_publication(client, db, series):
+    now = datetime.now(UTC)
+    db.add(SourceRun(source_id="formula1", mode="live", kind="schedule", status="awaiting_publication",
+                     started_at=now, completed_at=now, records_seen=0, records_changed=0, issues=1))
+    db.add(SourceRun(source_id="gt_world_challenge", mode="live", kind="schedule", status="success",
+                     started_at=now, completed_at=now, records_seen=103, records_changed=0))
+    db.add(SourceRun(source_id="gt_world_challenge", mode="live", kind="entries", status="awaiting_publication",
+                     started_at=now, completed_at=now, records_seen=0, records_changed=0, issues=10))
+    db.commit()
+    health = {h["source_id"]: h for h in client.get("/sources/health").json()}
+    f1 = health["formula1"]
+    assert f1["status"] == "awaiting_publication" and f1["last_successful_sync"] is None
+    assert f1["last_error"] is None and f1["records_seen"] is None
+    gt = health["gt_world_challenge"]
+    assert gt["status"] == "healthy"
+    assert gt["entries"]["status"] == "awaiting_publication"
+    assert gt["entries"]["last_successful_sync"] is None and gt["entries"]["last_error"] is None
+    assert gt["entries"]["records_seen"] is None

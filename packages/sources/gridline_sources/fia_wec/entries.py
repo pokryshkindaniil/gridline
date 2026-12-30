@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from bs4 import BeautifulSoup
 from gridline_shared import slugify
 
-from ..base import SourceError, SourceIssue
+from ..base import AwaitingPublication, SourceError, SourceIssue
 from ..entries import (
     EntryParseResult,
     ParsedDriver,
@@ -86,13 +86,16 @@ def parse_grid_page(doc: str) -> GridPage:
     select = comp.select_one('select[data-model="raceId"]')
     if select is None:
         raise SourceError("WEC grid page: race selector not found; markup changed?")
+    options = select.select("option")
     races = []
-    for opt in select.select("option"):
+    for opt in options:
         value = opt.get("value", "")
         if value.isdigit():
             races.append((value, clean(opt.get_text())))
-    if not races and len(select.select("option")) > 1:
-        raise SourceError("WEC grid page: race selector has options but none could be read; markup changed?")
+    if not races:
+        if len(options) == 1 and not options[0].get("value", ""):
+            return GridPage(int(m[0]), url, props, [])
+        raise SourceError("WEC grid page: race selector has no readable race options; markup changed?")
     return GridPage(int(m[0]), url, props, races)
 
 
@@ -203,6 +206,12 @@ def parse_entry_documents(raw: RawEntries) -> EntryParseResult:
     if grid_doc is None:
         raise SourceError("WEC entries: grid page missing")
     grid = parse_grid_page(grid_doc)
+    if not grid.races:
+        return EntryParseResult([], awaiting=[AwaitingPublication(
+            scope="grid",
+            reason=f"official WEC grid page for {grid.year} has no published race grids yet",
+            season_year=grid.year,
+        )])
 
     result = EntryParseResult([])
     driver_cache: dict[str, DriverPage] = {}

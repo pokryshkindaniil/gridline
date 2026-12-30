@@ -22,6 +22,7 @@ export default async function SourcesPage() {
           <div key={s.source_id} className="rounded-2xl bg-surface-muted p-5">
             <p className="font-medium"><a href={s.official_url} target="_blank" rel="noreferrer" className="hover:underline">{s.source_name} ↗</a></p>
             <p className="mt-1 text-sm text-text-secondary">{s.live ? "Live adapter." : "Fixture-only: no live adapter yet."}{s.limitation ? ` ${s.limitation}` : ""}</p>
+            {s.entries?.limitation && <p className="mt-1 text-sm text-text-secondary">Entry lists: {s.entries.limitation}</p>}
           </div>
         ))}
       </div>

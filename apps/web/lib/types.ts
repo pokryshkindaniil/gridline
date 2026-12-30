@@ -50,9 +50,14 @@ export interface Change {
   detected_at: string; session_id: string; series_short_name: string; event_name: string; session_name: string;
   field_name: string; old_value: string | null; new_value: string | null; source_url: string;
 }
+export type SourceStatus = "healthy" | "degraded" | "awaiting_publication" | "stale" | "failing" | "fixture_only";
+export interface EntriesHealth {
+  status: SourceStatus; last_successful_sync: string | null; last_attempt: string | null;
+  records_seen: number | null; records_changed: number | null; last_error: string | null; limitation: string | null;
+}
 export interface SourceHealth {
   source_id: string; series: string; source_name: string; official_url: string; live: boolean;
-  status: "healthy" | "degraded" | "awaiting_publication" | "stale" | "failing" | "fixture_only"; last_successful_sync: string | null;
+  status: SourceStatus; last_successful_sync: string | null;
   last_attempt: string | null; records_seen: number | null; records_changed: number | null;
-  last_error: string | null; limitation: string | null;
+  last_error: string | null; limitation: string | null; entries?: EntriesHealth | null;
 }

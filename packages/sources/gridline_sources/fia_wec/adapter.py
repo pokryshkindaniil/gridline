@@ -44,9 +44,10 @@ class FiaWecSource(MotorsportSource):
         self.entries_dir = Path(__file__).parent / "entry_fixtures"
         self.entries_limitation = (
             "Entries come from the official Grid page: the per-race grid (the page's own race selector), each car's "
-            "technical sheet for that race and the driver profiles. A race appears only once WEC publishes its grid. "
-            "The per-race grid is loaded through the site's internal live-component call; if that changes the sync "
-            "fails and stored entries are kept. WEC publishes no per-driver session assignment."
+            "technical sheet for that race and the driver profiles. A race appears only once WEC publishes its grid; "
+            "a valid grid page with no published race options is reported as awaiting publication. The per-race grid "
+            "is loaded through the site's internal live-component call; if that changes the sync fails and stored "
+            "entries are kept. WEC publishes no per-driver session assignment."
         )
 
     async def fetch(self) -> RawSchedule:
