@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from gridline_shared import SessionType, classify_session_type
-from gridline_sources import RawSchedule, SourceError, SourceOutcome, get_source
+from gridline_sources import RawSchedule, SourceError, SourceFetchFailure, SourceOutcome, get_source
 from gridline_sources.gt_world_challenge.parser import _offset, _venue
 
 
@@ -153,4 +153,70 @@ def test_gtwc_published_and_awaiting_events_mixed_is_partial():
     result = src.parse(RawSchedule(raw26.source_url, raw26.fetched_at, docs))
     assert result.sessions and {s.event_external_id for s in result.sessions} == {"e254"}
     assert [a.event for a in result.awaiting] == ["e259"] and result.issues == []
+    assert result.outcome is SourceOutcome.PARTIAL
+
+
+WEC_2027_SLUG = "6-hours-of-imola-2027"
+WEC_2027_CAL = "https://www.fiawec.com/en/race/calendar/5044"
+
+
+def _wec_2027_doc():
+    src = get_source("fia_wec")
+    return (src.fixture_dir / "2027" / f"race_{WEC_2027_SLUG}.html").read_text(encoding="utf-8")
+
+
+def _wec_2027_raw(doc=None, *, fetch_errors=None, extra_docs=None):
+    src = get_source("fia_wec")
+    docs = {f"race_{WEC_2027_SLUG}.html": _wec_2027_doc() if doc is None else doc}
+    docs.update(extra_docs or {})
+    return src, RawSchedule(
+        src.official_url, datetime.now(UTC), docs, fetch_errors=fetch_errors or {},
+    )
+
+
+def test_wec_2027_calendar_404_on_valid_race_page_awaits_publication():
+    src, raw = _wec_2027_raw(
+        fetch_errors={f"race_{WEC_2027_SLUG}.ics": SourceFetchFailure(WEC_2027_CAL, "GET failed: HTTP 404", 404)}
+    )
+    result = src.parse(raw)
+    assert result.sessions == [] and result.issues == []
+    assert result.outcome is SourceOutcome.AWAITING_PUBLICATION
+    assert [(a.event, a.season_year) for a in result.awaiting] == [(WEC_2027_SLUG, 2027)]
+
+
+def test_wec_2027_missing_calendar_link_or_non_404_is_an_issue_not_awaiting():
+    src, raw = _wec_2027_raw()
+    result = src.parse(raw)
+    assert result.awaiting == [] and len(result.issues) == 1 and "no calendar" in result.issues[0].message
+    assert result.outcome is SourceOutcome.FAILED
+
+    src, raw = _wec_2027_raw(
+        fetch_errors={f"race_{WEC_2027_SLUG}.ics": SourceFetchFailure(WEC_2027_CAL, "GET failed: HTTP 503", 503)}
+    )
+    result = src.parse(raw)
+    assert result.awaiting == [] and len(result.issues) == 1 and "503" in result.issues[0].message
+    assert result.outcome is SourceOutcome.FAILED
+
+
+def test_wec_2027_calendar_404_with_invalid_race_page_is_not_awaiting():
+    src, raw = _wec_2027_raw(
+        doc="<html><body>maintenance</body></html>",
+        fetch_errors={f"race_{WEC_2027_SLUG}.ics": SourceFetchFailure(WEC_2027_CAL, "GET failed: HTTP 404", 404)},
+    )
+    result = src.parse(raw)
+    assert result.awaiting == [] and len(result.issues) == 1 and "JSON-LD" in result.issues[0].message
+    assert result.outcome is SourceOutcome.FAILED
+
+
+def test_wec_published_2026_and_awaiting_2027_mixed_is_partial():
+    src = get_source("fia_wec")
+    raw26 = src.load_fixture()
+    _, raw27 = _wec_2027_raw(
+        fetch_errors={f"race_{WEC_2027_SLUG}.ics": SourceFetchFailure(WEC_2027_CAL, "GET failed: HTTP 404", 404)}
+    )
+    docs = dict(raw26.documents)
+    docs.update(raw27.documents)
+    result = src.parse(RawSchedule(raw26.source_url, raw26.fetched_at, docs, fetch_errors=raw27.fetch_errors))
+    assert len(result.sessions) == 71 and result.issues == []
+    assert [(a.event, a.season_year) for a in result.awaiting] == [(WEC_2027_SLUG, 2027)]
     assert result.outcome is SourceOutcome.PARTIAL
