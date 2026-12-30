@@ -25,6 +25,9 @@ COUNTRY_CODES = {  # trailing country of the JSON-LD address; informational only
     "Hungary": "HU", "Netherlands": "NL", "Italy": "IT", "Azerbaijan": "AZ", "Singapore": "SG",
     "Mexico": "MX", "Brazil": "BR", "UAE": "AE", "United Arab Emirates": "AE", "Qatar": "QA",
     "Bahrain": "BH", "Saudi Arabia": "SA", "Malaysia": "MY",
+    "Great Britain": "GB", "England": "GB", "Scotland": "GB", "Wales": "GB",
+    "Portugal": "PT", "Türkiye": "TR", "Turkey": "TR", "Abu Dhabi": "AE",
+    "Las Vegas": "US", "Miami": "US",
 }
 
 

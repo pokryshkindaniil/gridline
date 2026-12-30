@@ -28,7 +28,8 @@ class Formula1Source(MotorsportSource):
         self.entries_limitation = (
             "Season-wide roster from formula1.com (teams, chassis, standings table, race results, driver profiles): "
             "no roster API is published. Race numbers come from the latest race result, so they are empty before the "
-            "first race; reserve drivers are text-only on the site and are not imported."
+            "first race; reserve drivers are text-only on the site and are not imported. A standings table that "
+            "explicitly has no driver rows yet is reported as awaiting publication."
         )
         self.limitation = (
             "Parses schema.org JSON-LD embedded in the official race pages (no API is published). "
@@ -75,6 +76,10 @@ class Formula1Source(MotorsportSource):
             await get(roster.TEAMS_KEY, f"{SITE}/en/teams", required=True)
             teams = roster.parse_team_index(docs[roster.TEAMS_KEY])
             await get(roster.STANDINGS_KEY, f"{SITE}/en/results/{year}/drivers", required=True)
+            try:
+                roster.parse_standings(docs[roster.STANDINGS_KEY], season_year=year)
+            except base.SourceNotPublished:
+                return RawEntries(f"{SITE}/en/teams", datetime.now(UTC), docs)
             driver_slugs: list[str] = []
             for slug, _name in teams:
                 await get(roster.team_key(slug), f"{SITE}/en/teams/{slug}")

@@ -68,6 +68,16 @@ class AwaitingPublication:
         return f"{self.event or self.scope}: {self.reason}"
 
 
+class SourceNotPublished(Exception):
+    """A valid page explicitly states that data is not published yet (not a failure)."""
+
+    def __init__(
+        self, scope: str, reason: str, *, event: str | None = None, season_year: int | None = None,
+    ) -> None:
+        self.awaiting = AwaitingPublication(scope, reason, event, season_year)
+        super().__init__(reason)
+
+
 @dataclass(frozen=True)
 class SourceFetchFailure:
     """A failed sub-fetch kept separate from the valid documents so the parser can classify it."""
