@@ -4,8 +4,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from gridline_shared import SessionType, classify_session_type
-from gridline_sources import get_source
-from gridline_sources.gt_world_challenge.parser import _offset
+from gridline_sources import RawSchedule, SourceError, SourceOutcome, get_source
+from gridline_sources.gt_world_challenge.parser import _offset, _venue
 
 
 def _parse(source_id: str):
@@ -89,3 +89,68 @@ def test_only_imsa_is_fixture_only_and_flagged_synthetic():
     imsa = get_source("imsa")
     assert not imsa.live and "synthetic" in imsa.fixture_label
     assert imsa.display_name(imsa.load_fixture()).endswith("(synthetic dev fixture)")
+
+
+GTWC_2027 = {"259": "circuit-paul-ricard", "263": "nürburgring", "266": "imola", "267": "Budapest"}
+
+
+def _gtwc_2027_raw():
+    src = get_source("gt_world_challenge")
+    fx = src.fixture_dir / "2027"
+    docs = {
+        f"https://www.gt-world-challenge-europe.com/event/{eid}/{slug}": (fx / f"event_{eid}.html").read_text(encoding="utf-8")
+        for eid, slug in GTWC_2027.items()
+    }
+    return src, RawSchedule(src.official_url, datetime.now(UTC), docs)
+
+
+def test_gtwc_2027_empty_timetable_shells_await_publication():
+    src, raw = _gtwc_2027_raw()
+    result = src.parse(raw)
+    assert result.sessions == [] and result.issues == []
+    assert result.outcome is SourceOutcome.AWAITING_PUBLICATION
+    assert {a.event for a in result.awaiting} == {"e259", "e263", "e266", "e267"}
+    assert all(a.season_year == 2027 for a in result.awaiting)
+
+
+def test_gtwc_venue_parsing_handles_missing_circuit_and_hungary():
+    assert _venue(", Germany") == (None, "DE", "Europe/Berlin")
+    assert _venue("Hungaroring, Hungary") == ("Hungaroring", "HU", "Europe/Budapest")
+    with pytest.raises(SourceError, match="country"):
+        _venue("Nowhere, Atlantis")
+
+
+def test_gtwc_2027_missing_timetable_shell_is_an_issue_not_awaiting():
+    src, raw = _gtwc_2027_raw()
+    docs = dict(raw.documents)
+    first = next(iter(docs))
+    docs[first] = docs[first].replace('<div class="timetable">', '<div class="timetableX">')
+    result = src.parse(RawSchedule(raw.source_url, raw.fetched_at, docs))
+    assert len(result.awaiting) == 3 and len(result.issues) == 1 and "no timetable" in result.issues[0].message
+    assert result.sessions == [] and result.outcome is SourceOutcome.FAILED  # genuine issue wins over awaiting
+
+
+def test_gtwc_2027_table_without_container_is_an_issue_not_awaiting():
+    src, raw = _gtwc_2027_raw()
+    docs = dict(raw.documents)
+    first = next(iter(docs))
+    docs = {first: docs[first].replace('<div class="timetable">', '<div class="timetable"><table></table>')}
+    result = src.parse(RawSchedule(raw.source_url, raw.fetched_at, docs))
+    assert result.awaiting == [] and len(result.issues) == 1 and "no timetable" in result.issues[0].message
+    assert result.outcome is SourceOutcome.FAILED
+
+
+def test_gtwc_published_and_awaiting_events_mixed_is_partial():
+    src = get_source("gt_world_challenge")
+    raw26 = src.load_fixture()
+    _, raw27 = _gtwc_2027_raw()
+    docs = {
+        "https://www.gt-world-challenge-europe.com/event/254/barcelona": raw26.documents["event_254.html"],
+        "https://www.gt-world-challenge-europe.com/event/259/circuit-paul-ricard": raw27.documents[
+            "https://www.gt-world-challenge-europe.com/event/259/circuit-paul-ricard"
+        ],
+    }
+    result = src.parse(RawSchedule(raw26.source_url, raw26.fetched_at, docs))
+    assert result.sessions and {s.event_external_id for s in result.sessions} == {"e254"}
+    assert [a.event for a in result.awaiting] == ["e259"] and result.issues == []
+    assert result.outcome is SourceOutcome.PARTIAL

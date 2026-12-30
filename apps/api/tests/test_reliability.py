@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from gridline_sources import ParseResult, SourceError, SourceIssue, get_source
+from gridline_sources import ParseResult, RawSchedule, SourceError, SourceIssue, get_source
 from sqlalchemy import func, select
 
 from app.config import get_settings
@@ -144,6 +144,16 @@ async def test_http_5xx_raises_source_error():
         await src.fetch()
 
 
+async def test_gtwc_event_404_is_a_failure_not_awaiting():
+    def handler(request):
+        if request.url.path == "/calendar":
+            return httpx.Response(200, text='<a href="/event/259/circuit-paul-ricard">x</a>')
+        return httpx.Response(404, text="not found")
+
+    with pytest.raises(SourceError, match="404"):
+        await gtwc(handler).fetch()
+
+
 async def test_http_timeout_raises_source_error():
     def boom(request):
         raise httpx.ReadTimeout("slow", request=request)
@@ -200,3 +210,31 @@ def test_wec_malformed_ics_and_missing_calendar_are_issues():
     result = src.parse(RawSchedule(raw.source_url, raw.fetched_at, docs, True))
     assert {i.event for i in result.issues} == {"6-hours-of-fuji-2026", "6-hours-of-imola-2026"}
     assert any(s.event_external_id == "6-hours-of-monza-2026" for s in result.sessions)
+
+
+async def test_gtwc_awaiting_2027_preserves_stored_events_and_mixed_sync_is_partial(db, series):
+    src = get_source("gt_world_challenge")
+    raw26 = src.load_fixture()
+    e254 = [s for s in src.parse(raw26).sessions if s.event_external_id == "e254"]
+    assert (await run(FakeSource(ParseResult(e254)), db)).status == "success"
+    stored = count(db)
+
+    fx = Path(src.fixture_dir) / "2027"
+    docs27 = {
+        f"https://www.gt-world-challenge-europe.com/event/{eid}/{slug}": (fx / f"event_{eid}.html").read_text(encoding="utf-8")
+        for eid, slug in {"259": "circuit-paul-ricard", "263": "nürburgring", "266": "imola", "267": "Budapest"}.items()
+    }
+    parsed27 = src.parse(RawSchedule(src.official_url, dt.datetime.now(dt.UTC), docs27))
+    waiting = await run(FakeSource(parsed27), db)
+    assert waiting.status == "awaiting_publication" and count(db) == stored and count(db, status="cancelled") == 0
+
+    docs_mixed = {
+        "https://www.gt-world-challenge-europe.com/event/254/barcelona": raw26.documents["event_254.html"],
+        "https://www.gt-world-challenge-europe.com/event/259/circuit-paul-ricard": docs27[
+            "https://www.gt-world-challenge-europe.com/event/259/circuit-paul-ricard"
+        ],
+    }
+    parsed_mixed = src.parse(RawSchedule(raw26.source_url, raw26.fetched_at, docs_mixed))
+    mixed = await run(FakeSource(parsed_mixed), db)
+    assert mixed.status == "partial" and mixed.stats.cancelled == 0 and mixed.awaiting
+    assert count(db) == stored and count(db, status="cancelled") == 0

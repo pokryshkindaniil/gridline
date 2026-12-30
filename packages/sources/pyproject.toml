@@ -19,4 +19,4 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-"*" = ["fixtures/*", "entry_fixtures/*", "fixtures_roster/*"]
+"*" = ["fixtures/*", "fixtures/*/*", "entry_fixtures/*", "entry_fixtures/*/*", "fixtures_roster/*", "fixtures_roster/*/*"]
