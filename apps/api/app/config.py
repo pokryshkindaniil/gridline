@@ -26,7 +26,8 @@ class Settings(BaseSettings):
     sync_lease_heartbeat_seconds: int = 60
     sync_lease_max_heartbeat_failures: int = 3  # consecutive failed renewals (database errors) before the lease counts as lost
 
-    source_healthy_max_age_minutes: int = 90  # last successful live sync no older than this => healthy
+    # 6 h production sync cadence + up to 2 h scheduling/run delay; older than this => stale.
+    source_healthy_max_age_minutes: int = 480
     source_failing_after_failures: int = 2  # consecutive failed live runs => failing
     source_run_retention_days: int = 30
 

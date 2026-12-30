@@ -34,6 +34,15 @@ def test_health_classification_matrix():
     assert c(run("success", 10, "fixture")) == "stale"  # fixture runs never count as live
     assert c(run("success", 1, "fixture"), live=False) == "fixture_only"
     assert c(run("running", 1), run("success", 20)) == "healthy"
+    assert c(run("awaiting_publication", 10)) == "awaiting_publication"
+    assert c(run("awaiting_publication", 120)) == "stale"  # awaiting is not fresh forever
+    assert c(run("awaiting_publication", 10), run("failed", 35)) == "awaiting_publication"
+    assert c(run("failed", 10), run("awaiting_publication", 35)) == "failing"  # latest genuine failure wins
+    assert c(run("success", 10), run("awaiting_publication", 35)) == "healthy"
+
+
+def test_default_freshness_matches_six_hour_cadence():
+    assert Settings(_env_file=None).source_healthy_max_age_minutes == 480  # 6 h cadence + up to 2 h delay
 
 
 def test_thresholds_are_configurable():
