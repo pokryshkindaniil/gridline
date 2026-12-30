@@ -22,9 +22,11 @@ from app.sources.sync import sync_source
 from tests.conftest import TestSession
 from tests.helpers import FakeSource, make_sessions
 
+FIXED_NOW = dt.datetime(2026, 10, 1, 12, 0, tzinfo=dt.UTC)
 
-async def run(src, db):
-    return await sync_source(src, db_factory=TestSession)
+
+async def run(src, db, now=FIXED_NOW):
+    return await sync_source(src, db_factory=TestSession, now=now)
 
 
 def count(db, **where):
