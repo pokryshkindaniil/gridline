@@ -67,6 +67,19 @@ def _reset_rate_limiter():
     limiter.reset()
 
 
+@pytest.fixture(autouse=True)
+def _freeze_feed_clock(monkeypatch):
+    """Feed lookback is relative to the fixture snapshot date, not the wall clock running the tests."""
+    from app.services import feeds as feeds_service
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return FIXTURE_NOW.astimezone(tz) if tz else FIXTURE_NOW.replace(tzinfo=None)
+
+    monkeypatch.setattr(feeds_service, "datetime", FixedDateTime)
+
+
 @pytest.fixture
 def seeded(db: Session, series):
     """Every adapter's fixture schedule through the real sync engine (IMSA included: it is hidden, not deleted)."""
