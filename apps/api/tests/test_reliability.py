@@ -22,9 +22,11 @@ from app.sources.sync import sync_source
 from tests.conftest import TestSession
 from tests.helpers import FakeSource, make_sessions
 
+FIXED_NOW = dt.datetime(2026, 10, 1, 12, 0, tzinfo=dt.UTC)
 
-async def run(src, db):
-    return await sync_source(src, db_factory=TestSession)
+
+async def run(src, db, now=FIXED_NOW):
+    return await sync_source(src, db_factory=TestSession, now=now)
 
 
 def count(db, **where):
@@ -251,6 +253,8 @@ async def test_wec_awaiting_2027_preserves_stored_events_and_mixed_sync_is_parti
     assert (await run(FakeSource(ParseResult(parsed26.sessions)), db)).status == "success"
     stored = count(db)
     assert stored == 71
+    cancelled_before = count(db, status="cancelled")
+    assert cancelled_before == 4  # the 2026 fixture itself contains cancelled sessions
 
     race_html = (Path(src.fixture_dir) / "2027" / "race_6-hours-of-imola-2027.html").read_text(encoding="utf-8")
     docs27 = {"race_6-hours-of-imola-2027.html": race_html}
@@ -261,7 +265,8 @@ async def test_wec_awaiting_2027_preserves_stored_events_and_mixed_sync_is_parti
     }
     parsed27 = src.parse(RawSchedule(src.official_url, dt.datetime.now(dt.UTC), docs27, fetch_errors=errors27))
     waiting = await run(FakeSource(parsed27), db)
-    assert waiting.status == "awaiting_publication" and count(db) == stored and count(db, status="cancelled") == 0
+    assert waiting.status == "awaiting_publication" and count(db) == stored
+    assert count(db, status="cancelled") == cancelled_before
 
     raw26 = src.load_fixture()
     docs_mixed = dict(raw26.documents)
@@ -269,4 +274,4 @@ async def test_wec_awaiting_2027_preserves_stored_events_and_mixed_sync_is_parti
     parsed_mixed = src.parse(RawSchedule(raw26.source_url, raw26.fetched_at, docs_mixed, fetch_errors=errors27))
     mixed = await run(FakeSource(parsed_mixed), db)
     assert mixed.status == "partial" and mixed.stats.cancelled == 0 and mixed.awaiting
-    assert count(db) == stored and count(db, status="cancelled") == 0
+    assert count(db) == stored and count(db, status="cancelled") == cancelled_before
