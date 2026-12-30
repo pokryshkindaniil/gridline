@@ -14,7 +14,15 @@ from datetime import UTC
 from bs4 import BeautifulSoup
 from gridline_shared import SessionStatus, classify_session_type, slugify
 
-from ..base import ParsedSession, ParseResult, RawSchedule, SourceError, SourceIssue
+from ..base import (
+    AwaitingPublication,
+    ParsedSession,
+    ParseResult,
+    RawSchedule,
+    SourceError,
+    SourceFetchFailure,
+    SourceIssue,
+)
 from ..icsparse import parse_ics
 
 SITE = "https://www.fiawec.com"
@@ -65,8 +73,19 @@ def _page(html: str) -> tuple[str, dict[str, SessionStatus], str | None, str | N
     return name, statuses, loc, COUNTRY.get(addr)
 
 
-def parse_event(slug: str, year: int, html: str, ics: str | None) -> list[ParsedSession]:
+def parse_event(
+    slug: str, year: int, html: str, ics: str | None, *, ics_failure: SourceFetchFailure | None = None,
+) -> tuple[list[ParsedSession], AwaitingPublication | None]:
     name, statuses, place, country = _page(html)
+    if ics_failure is not None:
+        if ics_failure.status_code == 404:
+            return [], AwaitingPublication(
+                scope=slug,
+                reason="official race calendar endpoint returned HTTP 404; calendar not published yet",
+                event=slug,
+                season_year=year,
+            )
+        raise SourceError(f"race calendar fetch failed: {ics_failure.message}")
     if ics is None:
         raise SourceError("race page has no calendar (ICS) link")
     events = parse_ics(ics)
@@ -102,7 +121,7 @@ def parse_event(slug: str, year: int, html: str, ics: str | None) -> list[Parsed
             country_code=country,
             event_url=url,
         ))
-    return out
+    return out, None
 
 
 def parse_events(raw: RawSchedule) -> ParseResult:
@@ -119,7 +138,12 @@ def parse_events(raw: RawSchedule) -> ParseResult:
     result = ParseResult([])
     for slug, (year, html) in sorted(pages.items()):
         try:
-            result.sessions.extend(parse_event(slug, year, html, ics.get(slug)))
+            sessions, awaiting = parse_event(
+                slug, year, html, ics.get(slug), ics_failure=raw.fetch_errors.get(f"race_{slug}.ics"),
+            )
+            result.sessions.extend(sessions)
+            if awaiting is not None:
+                result.awaiting.append(awaiting)
         except (SourceError, KeyError, ValueError, TypeError) as exc:
             result.issues.append(SourceIssue(slug, f"{type(exc).__name__}: {exc}"))
     if not pages:

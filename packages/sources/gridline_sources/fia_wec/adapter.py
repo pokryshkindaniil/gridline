@@ -37,7 +37,8 @@ class FiaWecSource(MotorsportSource):
         self.limitation = (
             "Uses each race page's official 'Add to my calendar' ICS (IANA TZID or UTC, stable session UIDs) and "
             "the page's JSON-LD for cancellations. UTC-only ICS files need the circuit in a maintained timezone "
-            "map; unmapped events are quarantined, never defaulted to UTC."
+            "map; unmapped events are quarantined, never defaulted to UTC. A valid race page whose official "
+            "calendar endpoint returns HTTP 404 is reported as awaiting publication."
         )
         self.entries_url = f"{SITE}{GRID_PATH}"
         self.entries_dir = Path(__file__).parent / "entry_fixtures"
@@ -52,22 +53,35 @@ class FiaWecSource(MotorsportSource):
         year = self.year or datetime.now(UTC).year
         season_url = f"{SITE}/en/season/{year}"
         docs: dict[str, str] = {}
+        fetch_errors: dict[str, base.SourceFetchFailure] = {}
         async with base.http_client(self.transport) as client:
             season = await base.http_get(client, season_url)
             slugs = sorted(set(re.findall(rf'href="/en/race/([a-z0-9-]+-{year})"', season)))
             if not slugs:
                 raise base.SourceError(f"WEC season page {season_url} lists no races; markup changed?")
             for slug in slugs:
+                race_url = f"{SITE}/en/race/{slug}"
                 try:
-                    html = await base.http_get(client, f"{SITE}/en/race/{slug}")
-                    docs[f"race_{slug}.html"] = html
-                    cal = re.search(r'href="(/en/race/calendar/\d+)"', html)
-                    if cal:
-                        docs[f"race_{slug}.ics"] = await base.http_get(client, SITE + cal[1])
+                    html = await base.http_get(client, race_url)
                 except base.SourceError as exc:
                     docs[f"race_{slug}.html"] = f"<!-- FETCH-ERROR {exc} -->"
+                    fetch_errors[f"race_{slug}.html"] = base.SourceFetchFailure(
+                        url=race_url, message=str(exc), status_code=getattr(exc, "status_code", None),
+                    )
+                    await asyncio.sleep(self.request_delay)
+                    continue
+                docs[f"race_{slug}.html"] = html
+                cal = re.search(r'href="(/en/race/calendar/\d+)"', html)
+                if cal:
+                    calendar_url = SITE + cal[1]
+                    try:
+                        docs[f"race_{slug}.ics"] = await base.http_get(client, calendar_url)
+                    except base.SourceError as exc:
+                        fetch_errors[f"race_{slug}.ics"] = base.SourceFetchFailure(
+                            url=calendar_url, message=str(exc), status_code=getattr(exc, "status_code", None),
+                        )
                 await asyncio.sleep(self.request_delay)
-        return RawSchedule(season_url, datetime.now(UTC), docs)
+        return RawSchedule(season_url, datetime.now(UTC), docs, fetch_errors=fetch_errors)
 
     def parse(self, raw: RawSchedule) -> ParseResult:
         return parse_events(raw)

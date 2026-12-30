@@ -59,3 +59,50 @@ async def test_wec_fetch_follows_calendar_links_to_official_ics():
     result = src.parse(await src.fetch())
     assert result.issues == []
     assert len(result.sessions) == len(src.parse(src.load_fixture()).sessions) == 71
+
+
+async def test_wec_2027_calendar_404_preserves_race_page_and_awaits_publication():
+    fx = Path(get_source("fia_wec").fixture_dir) / "2027"
+    race_html = (fx / "race_6-hours-of-imola-2027.html").read_text(encoding="utf-8")
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/en/season/2027":
+            return httpx.Response(200, text='<a href="/en/race/6-hours-of-imola-2027">x</a>')
+        if request.url.path == "/en/race/6-hours-of-imola-2027":
+            return httpx.Response(200, text=race_html)
+        if request.url.path == "/en/race/calendar/5044":
+            return httpx.Response(404, text="not found")
+        return httpx.Response(500)
+
+    src = get_source("fia_wec")
+    src.year, src.transport, src.request_delay = 2027, httpx.MockTransport(handler), 0
+    raw = await src.fetch()
+    assert raw.documents["race_6-hours-of-imola-2027.html"] == race_html
+    failure = raw.fetch_errors["race_6-hours-of-imola-2027.ics"]
+    assert failure.status_code == 404 and failure.url.endswith("/en/race/calendar/5044")
+    assert calls == ["/en/season/2027", "/en/race/6-hours-of-imola-2027", "/en/race/calendar/5044"]
+    result = src.parse(raw)
+    assert result.sessions == [] and result.issues == [] and result.awaiting
+
+
+async def test_wec_2027_calendar_503_is_an_issue_not_awaiting():
+    fx = Path(get_source("fia_wec").fixture_dir) / "2027"
+    race_html = (fx / "race_6-hours-of-imola-2027.html").read_text(encoding="utf-8")
+
+    def handler(request):
+        if request.url.path == "/en/season/2027":
+            return httpx.Response(200, text='<a href="/en/race/6-hours-of-imola-2027">x</a>')
+        if request.url.path == "/en/race/6-hours-of-imola-2027":
+            return httpx.Response(200, text=race_html)
+        return httpx.Response(503, text="unavailable")
+
+    src = get_source("fia_wec")
+    src.year, src.transport, src.request_delay = 2027, httpx.MockTransport(handler), 0
+    raw = await src.fetch()
+    assert raw.documents["race_6-hours-of-imola-2027.html"] == race_html
+    assert raw.fetch_errors["race_6-hours-of-imola-2027.ics"].status_code == 503
+    result = src.parse(raw)
+    assert result.awaiting == [] and [i.event for i in result.issues] == ["6-hours-of-imola-2027"]
+    assert "503" in result.issues[0].message

@@ -6,7 +6,14 @@ from pathlib import Path
 
 import httpx
 import pytest
-from gridline_sources import ParseResult, RawSchedule, SourceError, SourceIssue, get_source
+from gridline_sources import (
+    ParseResult,
+    RawSchedule,
+    SourceError,
+    SourceFetchFailure,
+    SourceIssue,
+    get_source,
+)
 from sqlalchemy import func, select
 
 from app.config import get_settings
@@ -238,3 +245,33 @@ async def test_gtwc_awaiting_2027_preserves_stored_events_and_mixed_sync_is_part
     mixed = await run(FakeSource(parsed_mixed), db)
     assert mixed.status == "partial" and mixed.stats.cancelled == 0 and mixed.awaiting
     assert count(db) == stored and count(db, status="cancelled") == 0
+
+
+async def test_wec_awaiting_2027_preserves_stored_events_and_mixed_sync_is_partial(db, series):
+    src = get_source("fia_wec")
+    parsed26 = src.parse(src.load_fixture())
+    assert (await run(FakeSource(ParseResult(parsed26.sessions)), db)).status == "success"
+    stored = count(db)
+    assert stored == 71
+    cancelled_before = count(db, status="cancelled")
+    assert cancelled_before == 4  # the 2026 fixture itself contains cancelled sessions
+
+    race_html = (Path(src.fixture_dir) / "2027" / "race_6-hours-of-imola-2027.html").read_text(encoding="utf-8")
+    docs27 = {"race_6-hours-of-imola-2027.html": race_html}
+    errors27 = {
+        "race_6-hours-of-imola-2027.ics": SourceFetchFailure(
+            "https://www.fiawec.com/en/race/calendar/5044", "GET failed: HTTP 404", 404
+        )
+    }
+    parsed27 = src.parse(RawSchedule(src.official_url, dt.datetime.now(dt.UTC), docs27, fetch_errors=errors27))
+    waiting = await run(FakeSource(parsed27), db)
+    assert waiting.status == "awaiting_publication" and count(db) == stored
+    assert count(db, status="cancelled") == cancelled_before
+
+    raw26 = src.load_fixture()
+    docs_mixed = dict(raw26.documents)
+    docs_mixed.update(docs27)
+    parsed_mixed = src.parse(RawSchedule(raw26.source_url, raw26.fetched_at, docs_mixed, fetch_errors=errors27))
+    mixed = await run(FakeSource(parsed_mixed), db)
+    assert mixed.status == "partial" and mixed.stats.cancelled == 0 and mixed.awaiting
+    assert count(db) == stored and count(db, status="cancelled") == cancelled_before
