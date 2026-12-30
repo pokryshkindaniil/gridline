@@ -15,10 +15,12 @@ from __future__ import annotations
 import html
 import re
 import urllib.parse
+from dataclasses import dataclass
 
 from bs4 import BeautifulSoup
+from gridline_shared import slugify
 
-from ..base import SourceError, SourceIssue
+from ..base import AwaitingPublication, SourceError, SourceIssue
 from ..entries import (
     EntryParseResult,
     ParsedDriver,
@@ -45,6 +47,16 @@ FLAG = {
 CLASS_LABEL = {"PRO": "Pro", "SILVER": "Silver", "GOLD": "Gold", "BRONZE": "Bronze", "PRO-AM": "Pro-Am"}
 COMPETITION = re.compile(r"\b(Sprint|Endurance) Cup\b")
 YEAR = re.compile(r"Entry List (\d{4})")
+INDEX_YEAR = re.compile(r"Entry Lists?\s+(\d{4})")
+
+
+@dataclass(frozen=True)
+class IndexRow:
+    circuit: str
+    series: str
+    date: str
+    slug: str | None
+    href: str | None
 
 
 def _norm_slug(slug: str) -> str:
@@ -55,12 +67,41 @@ def doc_key(slug: str) -> str:
     return "entry_" + urllib.parse.quote(slug, safe="") + ".html"  # ASCII-safe even for 'nürburgring'
 
 
+def index_rows(index_html: str) -> list[IndexRow]:
+    soup = BeautifulSoup(index_html, "lxml")
+    out = []
+    for tr in soup.select("tr"):
+        cells = [clean(td.get_text(" ", strip=True)) for td in tr.find_all("td")]
+        if len(cells) < 4:
+            continue
+        a = tr.select_one('a[href^="/entry-list/"]')
+        href = html.unescape(a["href"]) if a and a.get("href") else None
+        slug = _norm_slug(href.rsplit("/", 1)[-1]) if href else None
+        out.append(IndexRow(cells[0], cells[1], cells[2], slug, href))
+    return out
+
+
 def index_links(index_html: str) -> dict[str, str]:
     """entry-list slug -> path, for events whose list is published ('Not available' rows have no link)."""
-    out = {}
-    for href in re.findall(r'href="(/entry-list/\d{4}/[^"]+)"', index_html):
-        out[_norm_slug(href.rsplit("/", 1)[-1])] = html.unescape(href)
-    return out
+    return {row.slug: row.href for row in index_rows(index_html) if row.slug and row.href}
+
+
+def _index_year(index_html: str) -> int | None:
+    soup = BeautifulSoup(index_html, "lxml")
+    title = clean(soup.title.get_text()) if soup.title else ""
+    m = INDEX_YEAR.search(title)
+    return int(m[1]) if m else None
+
+
+def _match_event_slug(circuit: str, calendar_ids: dict[str, str]) -> str | None:
+    target = slugify(circuit.split("/", 1)[0])
+    if not target:
+        return None
+    normalized = {slugify(slug): slug for slug in calendar_ids}
+    if target in normalized:
+        return normalized[target]
+    matches = [slug for norm, slug in normalized.items() if target in norm or norm in target]
+    return matches[0] if len(matches) == 1 else None
 
 
 def calendar_event_ids(calendar_html: str) -> dict[str, str]:
@@ -141,14 +182,13 @@ def parse_entry_documents(raw: RawEntries) -> EntryParseResult:
     calendar = raw.documents.get("calendar.html")
     if index is None or calendar is None:
         raise SourceError("GTWC entries: index or calendar document missing")
-    links = index_links(index)
+    rows = index_rows(index)
+    links = {row.slug: row.href for row in rows if row.slug and row.href}
     ids = calendar_event_ids(calendar)
     if not ids:
         raise SourceError("GTWC entries: calendar lists no /event/ links; markup changed?")
-    if not links:
-        if "no-link" not in index and "entry-lists__link-button" not in index:
-            raise SourceError("GTWC entries: entry-list index has no event rows; markup changed?")
-        return EntryParseResult([])  # nothing published yet (every row says 'Not available')
+    if not links and "no-link" not in index and "entry-lists__link-button" not in index:
+        raise SourceError("GTWC entries: entry-list index has no event rows; markup changed?")
 
     result = EntryParseResult([])
     for slug, path in sorted(links.items()):
@@ -170,4 +210,42 @@ def parse_entry_documents(raw: RawEntries) -> EntryParseResult:
             continue
         result.entries.extend(entries)
         result.events_parsed.add(event_id)
+
+    year = _index_year(index)
+    race_ids = {slug: event_id for slug, event_id in ids.items() if "test-days" not in slug}
+    published_ids = {ids[slug] for slug in links if slug in ids}
+    unmatched: list[IndexRow] = []
+    awaiting_events: set[str] = set()
+    for row in rows:
+        if row.href or "test days" in row.series.casefold():
+            continue
+        matched = _match_event_slug(row.circuit, race_ids)
+        event_id = race_ids.get(matched) if matched else None
+        if event_id is None:
+            unmatched.append(row)
+            continue
+        if event_id in published_ids or event_id in awaiting_events:
+            continue  # already published, or another row already reported this event
+        awaiting_events.add(event_id)
+        result.awaiting.append(AwaitingPublication(
+            scope=event_id,
+            reason=f"official entry-list index row says 'Not available' ({row.circuit}, {row.date})",
+            event=event_id,
+            season_year=year,
+        ))
+    if unmatched:
+        detail = "; ".join(f"{r.circuit} ({r.date})" for r in unmatched[:5])
+        if len(unmatched) > 5:
+            detail += f" (+{len(unmatched) - 5} more)"
+        result.awaiting.append(AwaitingPublication(
+            scope="entry-lists",
+            reason=f"{len(unmatched)} championship entry-list row(s) not published yet: {detail}",
+            season_year=year,
+        ))
+    elif not links and not result.awaiting:
+        result.awaiting.append(AwaitingPublication(
+            scope="entry-lists",
+            reason="official entry-list index lists no published championship lists yet",
+            season_year=year,
+        ))
     return result

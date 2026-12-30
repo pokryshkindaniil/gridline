@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
-from gridline_sources import EntryFetchPlan, get_source, supports_entries
+from gridline_sources import (
+    EntryFetchPlan,
+    RawEntries,
+    SourceError,
+    SourceOutcome,
+    get_source,
+    supports_entries,
+)
 from gridline_sources.entries import (
     clean,
     is_placeholder,
@@ -104,6 +113,7 @@ def test_gtwc_fixture_covers_every_published_event_without_issues(gtwc):
     published = index_links(raw.documents["entry-lists.html"])
     assert len(published) == 9 and res.issues == []
     assert res.events_parsed == {"e246", "e247", "e248", "e249", "e250", "e251", "e252", "e253", "e254"}
+    assert {a.event for a in res.awaiting} == {"e255"}  # Portimao list not published in the fixture snapshot
     assert len(res.entries) == 449
     assert set(calendar_event_ids(raw.documents["calendar.html"]).values()) >= res.events_parsed
 
@@ -178,7 +188,67 @@ def test_gtwc_unpublished_lists_are_not_an_error():
                                        raw.documents["entry-lists.html"], flags=re.S),
             "calendar.html": raw.documents["calendar.html"]}
     res = src.parse_entries(type(raw)(raw.source_url, raw.fetched_at, docs))
-    assert res.entries == [] and res.issues == []
+    assert res.entries == [] and res.issues == [] and res.outcome is SourceOutcome.AWAITING_PUBLICATION
+    assert len(res.awaiting) == 10 and all(a.season_year == 2026 for a in res.awaiting)
+    assert {a.event for a in res.awaiting} == {f"e{n}" for n in range(246, 256)}
+
+
+def test_gtwc_2027_all_unavailable_index_awaits_publication():
+    src = get_source("gt_world_challenge")
+    d = Path(src.entries_dir) / "2027"
+    raw = RawEntries(
+        src.entries_url, datetime.now(UTC),
+        {"entry-lists.html": (d / "entry-lists.html").read_text(encoding="utf-8"),
+         "calendar.html": (d / "calendar.html").read_text(encoding="utf-8")},
+        is_fixture=True,
+    )
+    res = src.parse_entries(raw)
+    assert res.entries == [] and res.issues == [] and res.outcome is SourceOutcome.AWAITING_PUBLICATION
+    assert {a.event for a in res.awaiting if a.event} == {
+        "e258", "e259", "e260", "e261", "e262", "e263", "e264", "e265", "e266"
+    }
+    assert all(a.season_year == 2027 for a in res.awaiting)
+    assert any(a.event is None and a.scope == "entry-lists" and "Hungaroring" in a.reason for a in res.awaiting)
+
+
+def test_gtwc_mixed_published_and_unavailable_is_partial(gtwc):
+    src, raw, _ = gtwc
+    index = re.sub(
+        r'<a class="entry-lists__link-button[^"]*" href="/entry-list/2026/brands-hatch">.*?</a>',
+        '<span class="no-link">Not available</span>', raw.documents["entry-lists.html"], flags=re.S,
+    )
+    docs = dict(raw.documents, **{"entry-lists.html": index})
+    res = src.parse_entries(type(raw)(raw.source_url, raw.fetched_at, docs))
+    assert res.outcome is SourceOutcome.PARTIAL and res.issues == []
+    assert {a.event for a in res.awaiting} == {"e247", "e255"}
+    assert "e247" not in res.events_parsed and len(res.events_parsed) == 8
+    assert res.entries and len(res.entries) < 449
+
+
+def test_wec_2027_grid_page_with_no_races_awaits_publication():
+    src = get_source("fia_wec")
+    d = Path(src.entries_dir) / "2027"
+    raw = RawEntries(
+        src.entries_url, datetime.now(UTC),
+        {"grid_page.html": (d / "grid_page.html").read_text(encoding="utf-8")}, is_fixture=True,
+    )
+    grid = parse_grid_page(raw.documents["grid_page.html"])
+    assert grid.year == 2027 and grid.races == []
+    res = src.parse_entries(raw)
+    assert res.entries == [] and res.issues == [] and res.outcome is SourceOutcome.AWAITING_PUBLICATION
+    assert [(a.scope, a.event, a.season_year) for a in res.awaiting] == [("grid", None, 2027)]
+
+
+def test_wec_grid_selector_without_options_is_a_markup_failure(wec):
+    _src, raw, _ = wec
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(raw.documents["grid_page.html"], "lxml")
+    select = soup.select_one('select[data-model="raceId"]')
+    for option in select.select("option"):
+        option.decompose()
+    with pytest.raises(SourceError, match="no readable race options"):
+        parse_grid_page(str(soup))
 
 
 # ------------------------------------------------------------------------------------------ WEC

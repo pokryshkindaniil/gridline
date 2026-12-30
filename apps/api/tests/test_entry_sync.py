@@ -296,12 +296,13 @@ async def test_sources_without_a_live_adapter_are_skipped_in_live_mode(db, world
 async def test_run_sync_syncs_entries_after_the_schedule_for_capable_sources(db, series):
     results = await sync_mod.run_sync(["gt_world_challenge"], fixtures=True, db_factory=TestSession)
     assert [(r.source_id, r.kind, r.status) for r in results] == [
-        ("gt_world_challenge", "schedule", "success"), ("gt_world_challenge", "entries", "success")]
+        ("gt_world_challenge", "schedule", "success"), ("gt_world_challenge", "entries", "partial")]
+    assert {a.event for a in results[1].awaiting} == {"e255"}
     assert db.scalar(select(func.count(VehicleEntry.id)).where(VehicleEntry.event_id.is_not(None))) == 449
     assert db.scalar(select(func.count(Team.id))) == 53  # GetSpeed "BartoneBros" is the curated alias of "Bartone Bros"
     # idempotent
     again = await sync_mod.run_sync(["gt_world_challenge"], fixtures=True, db_factory=TestSession)
-    assert again[1].entry_stats.changed == 0
+    assert again[1].entry_stats.changed == 0 and {a.event for a in again[1].awaiting} == {"e255"}
 
 
 async def test_entries_awaiting_publication_preserves_entries_and_recovers(db, world):

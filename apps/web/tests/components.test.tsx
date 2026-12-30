@@ -2,9 +2,10 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import DriverCard from "@/components/DriverCard";
 import Footer from "@/components/Footer";
+import FreshnessList from "@/components/FreshnessList";
 import SessionRow from "@/components/SessionRow";
 import { flag, formatDateRange, formatTime, isoDay, timeAgo } from "@/lib/format";
-import type { Driver, Entry, SessionOut } from "@/lib/types";
+import type { Driver, Entry, SessionOut, SourceHealth } from "@/lib/types";
 
 const drv = (i: number): Driver => ({ slug: `d${i}`, first_name: `First${i}`, last_name: `Last${i}`, nationality_code: "GB", image_url: null });
 const entry = (n: number): Entry => ({ race_number: "50", vehicle: null, drivers: Array.from({ length: n }, (_, i) => drv(i)) });
@@ -62,5 +63,32 @@ describe("format helpers", () => {
     expect(flag("GB")).toBe("🇬🇧");
     const now = Date.parse("2026-10-04T12:00:00Z");
     expect(timeAgo("2026-10-04T11:48:00Z", now)).toBe("12 min ago");
+  });
+});
+
+
+describe("FreshnessList", () => {
+  const base: SourceHealth = {
+    source_id: "fia_wec", series: "fia-wec", source_name: "FIA WEC (fiawec.com)", official_url: "https://example.org",
+    live: true, status: "awaiting_publication", last_successful_sync: null, last_attempt: "2026-12-30T12:00:00Z",
+    records_seen: null, records_changed: null, last_error: null, limitation: null,
+    entries: {
+      status: "awaiting_publication", last_successful_sync: null, last_attempt: "2026-12-30T12:00:00Z",
+      records_seen: null, records_changed: null, last_error: null, limitation: "Grid page has no race grids yet.",
+    },
+  };
+  it("shows awaiting publication for schedule and entry lists", () => {
+    render(<FreshnessList sources={[base]} />);
+    expect(screen.getByText("Awaiting publication")).toBeInTheDocument();
+    expect(screen.getByText(/Entry lists: Awaiting publication/)).toBeInTheDocument();
+  });
+  it("shows healthy schedule and entry lists with their last successful sync", () => {
+    const healthy: SourceHealth = {
+      ...base, status: "healthy", last_successful_sync: "2026-12-30T12:00:00Z",
+      entries: { ...base.entries!, status: "healthy", last_successful_sync: "2026-12-30T12:00:00Z" },
+    };
+    render(<FreshnessList sources={[healthy]} />);
+    expect(screen.getByText("Healthy")).toBeInTheDocument();
+    expect(screen.getByText(/Entry lists: Healthy/)).toBeInTheDocument();
   });
 });

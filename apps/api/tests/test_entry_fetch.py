@@ -8,7 +8,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from gridline_sources import EntryFetchPlan, get_source
+from gridline_sources import EntryFetchPlan, SourceOutcome, get_source
 from gridline_sources.base import SourceError
 from gridline_sources.fia_wec.entries import parse_grid_page
 
@@ -158,3 +158,41 @@ async def test_wec_grid_page_without_the_component_fails_loudly(wec, monkeypatch
     monkeypatch.setattr(wec, "transport", httpx.MockTransport(lambda r: httpx.Response(200, text="<html>redesign</html>")))
     with pytest.raises(SourceError, match="markup changed"):
         await wec.fetch_entries(EntryFetchPlan())
+
+
+async def test_gtwc_2027_all_unavailable_fetches_only_index_and_calendar(gtwc, monkeypatch):
+    d = GT_DIR / "2027"
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/entry-lists":
+            return httpx.Response(200, text=(d / "entry-lists.html").read_text(encoding="utf-8"))
+        if request.url.path == "/calendar":
+            return httpx.Response(200, text=(d / "calendar.html").read_text(encoding="utf-8"))
+        return httpx.Response(500)
+
+    monkeypatch.setattr(gtwc, "transport", httpx.MockTransport(handler))
+    raw = await gtwc.fetch_entries(EntryFetchPlan())
+    assert seen == ["/entry-lists", "/calendar"]
+    res = gtwc.parse_entries(raw)
+    assert res.entries == [] and res.issues == [] and res.outcome is SourceOutcome.AWAITING_PUBLICATION
+    assert res.awaiting and all(a.season_year == 2027 for a in res.awaiting)
+
+
+async def test_wec_2027_no_race_grids_fetches_only_grid_page(wec, monkeypatch):
+    d = WEC_DIR / "2027"
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/en/page/grid":
+            return httpx.Response(200, text=(d / "grid_page.html").read_text(encoding="utf-8"))
+        return httpx.Response(500)
+
+    monkeypatch.setattr(wec, "transport", httpx.MockTransport(handler))
+    raw = await wec.fetch_entries(EntryFetchPlan())
+    assert calls == [("GET", "/en/page/grid")]
+    res = wec.parse_entries(raw)
+    assert res.entries == [] and res.issues == [] and res.outcome is SourceOutcome.AWAITING_PUBLICATION
+    assert [(a.scope, a.season_year) for a in res.awaiting] == [("grid", 2027)]

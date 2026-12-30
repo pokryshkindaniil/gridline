@@ -29,9 +29,9 @@ class GtWorldChallengeSource(MotorsportSource):
         self.entries_url = f"{SITE}/entry-lists"
         self.entries_dir = Path(__file__).parent / "entry_fixtures"
         self.entries_limitation = (
-            "Entry lists are the per-event tables SRO publishes (Driver 1..N in published order). A list appears "
-            "only once SRO publishes it, so future events are empty until then. SRO publishes no per-driver "
-            "session assignment: results pages list the whole crew for every session, so none is stored."
+            "Entry lists are the per-event tables SRO publishes (Driver 1..N in published order). Rows marked "
+            "'Not available' on the official index are reported as awaiting publication; SRO publishes no "
+            "per-driver session assignment: results pages list the whole crew for every session, so none is stored."
         )
 
     async def fetch(self) -> RawSchedule:
