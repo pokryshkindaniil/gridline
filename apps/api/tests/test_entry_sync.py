@@ -334,4 +334,5 @@ async def test_entries_awaiting_publication_preserves_entries_and_recovers(db, w
     assert (row.status, row.issues, row.error) == ("partial", 1, None)
 
     r4 = await run(FakeEntrySource(result(pe("e2", "1", "T", ["New Driver"]))))
+    db.expire_all()
     assert r4.status == "success" and grid(db, world["events"]["e2"])["1"][1] == ["new-driver"]
