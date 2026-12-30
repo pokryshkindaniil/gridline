@@ -52,7 +52,7 @@ export interface Change {
 }
 export interface SourceHealth {
   source_id: string; series: string; source_name: string; official_url: string; live: boolean;
-  status: "healthy" | "degraded" | "stale" | "failing" | "fixture_only"; last_successful_sync: string | null;
+  status: "healthy" | "degraded" | "awaiting_publication" | "stale" | "failing" | "fixture_only"; last_successful_sync: string | null;
   last_attempt: string | null; records_seen: number | null; records_changed: number | null;
   last_error: string | null; limitation: string | null;
 }

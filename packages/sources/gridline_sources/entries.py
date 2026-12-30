@@ -18,7 +18,7 @@ from typing import Protocol, runtime_checkable
 
 from gridline_shared import slugify
 
-from .base import SourceIssue
+from .base import AwaitingPublication, SourceIssue, SourceOutcome
 
 
 @dataclass(frozen=True)
@@ -81,6 +81,18 @@ class EntryParseResult:
     # Events whose entry list was read successfully (even if some rows were dropped). Anything not in here
     # is left exactly as stored.
     events_parsed: set[str] = field(default_factory=set)
+    awaiting: list[AwaitingPublication] = field(default_factory=list)
+
+    @property
+    def outcome(self) -> SourceOutcome:
+        if self.entries:
+            return SourceOutcome.PARTIAL if (self.issues or self.awaiting) else SourceOutcome.SUCCESS
+        if self.issues:
+            return SourceOutcome.FAILED
+        if self.awaiting:
+            return SourceOutcome.AWAITING_PUBLICATION
+        # Empty with no issues or evidence is a legitimate no-op (e.g. every event settled).
+        return SourceOutcome.SUCCESS
 
 
 @runtime_checkable

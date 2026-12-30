@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from gridline_sources import EntryParseResult, ParsedDriver, ParsedEntry, SourceIssue
+from gridline_sources import AwaitingPublication, EntryParseResult, ParsedDriver, ParsedEntry, SourceIssue
 from sqlalchemy import func, select
 
 from app.models import Driver, Event, Season, SourceRun, Team, VehicleEntry
@@ -236,6 +236,9 @@ async def test_zero_entries_after_failures_never_wipes_existing_entries(db, worl
     broken = result(issues=[SourceIssue("event-1", "SourceError: entry table is empty")])
     r = await run(FakeEntrySource(broken))
     assert r.status == "failed" and "keeping existing entries" in r.error
+    assert "entry table is empty" in r.error
+    run_row = db.scalars(select(SourceRun).order_by(SourceRun.started_at.desc())).first()
+    assert run_row.status == "failed" and run_row.issues == 1 and "entry table is empty" in run_row.error
     assert len(grid(db, world["events"]["e1"])) == 2
 
 
@@ -299,3 +302,37 @@ async def test_run_sync_syncs_entries_after_the_schedule_for_capable_sources(db,
     # idempotent
     again = await sync_mod.run_sync(["gt_world_challenge"], fixtures=True, db_factory=TestSession)
     assert again[1].entry_stats.changed == 0
+
+
+async def test_entries_awaiting_publication_preserves_entries_and_recovers(db, world):
+    apply(db, world, [pe("e1", "1", "T", ["A One", "B Two"])])
+    awaiting = AwaitingPublication("entry-lists", "official index says Not available", season_year=2026)
+    src = FakeEntrySource(EntryParseResult([], awaiting=[awaiting]))
+
+    r = await run(src)
+    assert r.status == "awaiting_publication" and r.awaiting == [awaiting] and r.error is None
+    assert len(grid(db, world["events"]["e1"])) == 1
+    row = db.scalars(select(SourceRun).order_by(SourceRun.started_at.desc())).first()
+    assert (row.status, row.records_seen, row.records_changed, row.issues, row.error) == (
+        "awaiting_publication", 0, 0, 1, None
+    )
+
+    again = await run(src)
+    assert again.status == "awaiting_publication" and len(grid(db, world["events"]["e1"])) == 1
+
+    apply(db, world, [pe("e2", "1", "T", ["Old Driver"])])
+    mixed = EntryParseResult(
+        [pe("e1", "1", "T", ["A One", "B Two"]), pe("e1", "2", "T", ["C Three"])],
+        awaiting=[AwaitingPublication("e2", "entry list not published yet", event="e2", season_year=2026)],
+        events_parsed={"e1"},
+    )
+    r3 = await run(FakeEntrySource(mixed))
+    assert r3.status == "partial" and r3.entry_stats.inserted == 1 and r3.awaiting
+    assert len(grid(db, world["events"]["e1"])) == 2
+    assert grid(db, world["events"]["e2"])["1"][1] == ["old-driver"]  # awaiting event untouched
+    row = db.scalars(select(SourceRun).order_by(SourceRun.started_at.desc())).first()
+    assert (row.status, row.issues, row.error) == ("partial", 1, None)
+
+    r4 = await run(FakeEntrySource(result(pe("e2", "1", "T", ["New Driver"]))))
+    db.expire_all()
+    assert r4.status == "success" and grid(db, world["events"]["e2"])["1"][1] == ["new-driver"]

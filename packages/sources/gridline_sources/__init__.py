@@ -1,10 +1,14 @@
 from .base import (
+    AwaitingPublication,
     MotorsportSource,
     ParsedSession,
     ParseResult,
     RawSchedule,
     SourceError,
+    SourceFetchFailure,
+    SourceHttpError,
     SourceIssue,
+    SourceOutcome,
     SourceUnavailable,
 )
 from .entries import (
@@ -21,6 +25,7 @@ from .entries import (
 from .registry import all_sources, get_source
 
 __all__ = [
+    "AwaitingPublication",
     "EntryFetchPlan",
     "EntryListSource",
     "EntryParseResult",
@@ -35,7 +40,10 @@ __all__ = [
     "ParsedSession",
     "RawSchedule",
     "SourceError",
+    "SourceFetchFailure",
+    "SourceHttpError",
     "SourceIssue",
+    "SourceOutcome",
     "SourceUnavailable",
     "all_sources",
     "get_source",

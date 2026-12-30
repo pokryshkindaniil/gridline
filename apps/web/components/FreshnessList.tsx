@@ -1,8 +1,8 @@
 import type { SourceHealth } from "@/lib/types";
 import RelativeTime from "./RelativeTime";
 
-const DOT: Record<string, string> = { healthy: "bg-success", degraded: "bg-warning", stale: "bg-warning", failing: "bg-danger", fixture_only: "bg-text-secondary/50" };
-const LABEL: Record<string, string> = { healthy: "Healthy", degraded: "Partial data", stale: "Stale", failing: "Failing", fixture_only: "Fixture only" };
+const DOT: Record<string, string> = { healthy: "bg-success", degraded: "bg-warning", awaiting_publication: "bg-text-secondary/50", stale: "bg-warning", failing: "bg-danger", fixture_only: "bg-text-secondary/50" };
+const LABEL: Record<string, string> = { healthy: "Healthy", degraded: "Partial data", awaiting_publication: "Awaiting publication", stale: "Stale", failing: "Failing", fixture_only: "Fixture only" };
 
 export default function FreshnessList({ sources }: { sources: SourceHealth[] }) {
   return (

@@ -7,6 +7,7 @@ import abc
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from enum import StrEnum
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -20,8 +21,60 @@ class SourceError(RuntimeError):
     """Raised when a source cannot be fetched or parsed. Never swallowed."""
 
 
+class SourceHttpError(SourceError):
+    """HTTP failure with the status code (when one was received) for source-specific diagnostics."""
+
+    def __init__(self, message: str, *, status_code: int | None = None, url: str | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.url = url
+
+
 class SourceUnavailable(SourceError):
     """The adapter has no legitimate live source (fixture-only)."""
+
+
+class SourceOutcome(StrEnum):
+    """Shared outcome of one schedule or entry-list parse.
+
+    SUCCESS                data was ingested (or there was genuinely nothing to do for entries)
+    PARTIAL                some data was ingested while some scopes failed or await publication
+    AWAITING_PUBLICATION   source-specific evidence that data exists but is not published yet; not a failure
+    FAILED                 genuine failure: no usable data and/or an unexpected empty/parser failure
+    """
+
+    SUCCESS = "success"
+    PARTIAL = "partial"
+    AWAITING_PUBLICATION = "awaiting_publication"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class AwaitingPublication:
+    """Source-specific evidence that a scope has not been published yet.
+
+    Adapters must only emit this from concrete evidence on a valid upstream page (e.g. an empty
+    timetable shell, a 404 on the official calendar endpoint linked from a valid race page, or a
+    standings table with its expected header but no rows). An arbitrary empty response, HTTP 404
+    or parser failure is never enough on its own.
+    """
+
+    scope: str  # what is awaiting: event id, "grid", "standings", "entry-lists", ...
+    reason: str
+    event: str | None = None  # event_external_id when one event is awaiting
+    season_year: int | None = None
+
+    def __str__(self) -> str:
+        return f"{self.event or self.scope}: {self.reason}"
+
+
+@dataclass(frozen=True)
+class SourceFetchFailure:
+    """A failed sub-fetch kept separate from the valid documents so the parser can classify it."""
+
+    url: str
+    message: str
+    status_code: int | None = None
 
 
 @dataclass(frozen=True)
@@ -32,6 +85,8 @@ class RawSchedule:
     fetched_at: datetime
     documents: dict[str, str]
     is_fixture: bool = False
+    # Optional sub-fetches that failed while other documents were fetched successfully.
+    fetch_errors: dict[str, SourceFetchFailure] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -46,6 +101,17 @@ class SourceIssue:
 class ParseResult:
     sessions: list[ParsedSession]
     issues: list[SourceIssue] = field(default_factory=list)
+    awaiting: list[AwaitingPublication] = field(default_factory=list)
+
+    @property
+    def outcome(self) -> SourceOutcome:
+        if self.sessions:
+            return SourceOutcome.PARTIAL if (self.issues or self.awaiting) else SourceOutcome.SUCCESS
+        if self.issues:
+            return SourceOutcome.FAILED
+        if self.awaiting:
+            return SourceOutcome.AWAITING_PUBLICATION
+        return SourceOutcome.FAILED
 
 
 @dataclass(frozen=True)
@@ -138,8 +204,12 @@ async def http_get(client: httpx.AsyncClient, url: str) -> str:
     try:
         resp = await client.get(url)
         resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise SourceHttpError(
+            f"GET {url} failed: {exc}", status_code=exc.response.status_code, url=url
+        ) from exc
     except httpx.HTTPError as exc:
-        raise SourceError(f"GET {url} failed: {exc}") from exc
+        raise SourceHttpError(f"GET {url} failed: {exc}", url=url) from exc
     return resp.text
 
 

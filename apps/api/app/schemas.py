@@ -189,7 +189,7 @@ class ChangeOut(BaseModel):
 
 
 class EntriesHealthOut(BaseModel):
-    status: str  # healthy | degraded | stale | failing
+    status: str  # healthy | degraded | awaiting_publication | stale | failing
     last_successful_sync: datetime | None
     last_attempt: datetime | None
     records_seen: int | None
@@ -204,7 +204,7 @@ class SourceHealthOut(BaseModel):
     source_name: str
     official_url: str
     live: bool
-    status: str  # healthy | degraded | stale | failing | fixture_only
+    status: str  # healthy | degraded | awaiting_publication | stale | failing | fixture_only
     last_successful_sync: datetime | None
     last_attempt: datetime | None
     records_seen: int | None

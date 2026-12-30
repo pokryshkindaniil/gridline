@@ -49,10 +49,10 @@ class SourceRun(Base):
     kind: Mapped[str] = mapped_column(String(10), default="schedule", server_default="schedule")  # schedule | entries
     started_at: Mapped[datetime] = utc_col(default=utcnow)
     completed_at: Mapped[datetime | None] = utc_col(nullable=True)
-    status: Mapped[str] = mapped_column(String(10), default="running")  # running | success | partial | failed
+    status: Mapped[str] = mapped_column(String(32), default="running")  # running | success | partial | awaiting_publication | failed
     records_seen: Mapped[int] = mapped_column(Integer, default=0)
     records_changed: Mapped[int] = mapped_column(Integer, default=0)
-    issues: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # quarantined events / warnings
+    issues: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # quarantined events / warnings / awaiting scopes
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(Text)
 
