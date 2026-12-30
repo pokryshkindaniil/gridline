@@ -8,6 +8,7 @@ from .base import (
     SourceFetchFailure,
     SourceHttpError,
     SourceIssue,
+    SourceNotPublished,
     SourceOutcome,
     SourceUnavailable,
 )
@@ -43,6 +44,7 @@ __all__ = [
     "SourceFetchFailure",
     "SourceHttpError",
     "SourceIssue",
+    "SourceNotPublished",
     "SourceOutcome",
     "SourceUnavailable",
     "all_sources",

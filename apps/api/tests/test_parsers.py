@@ -220,3 +220,32 @@ def test_wec_published_2026_and_awaiting_2027_mixed_is_partial():
     assert len(result.sessions) == 71 and result.issues == []
     assert [(a.event, a.season_year) for a in result.awaiting] == [(WEC_2027_SLUG, 2027)]
     assert result.outcome is SourceOutcome.PARTIAL
+
+
+def test_f1_2027_fixtures_parse_with_country_codes():
+    src = get_source("formula1")
+    fx = src.fixture_dir / "2027"
+    docs = {
+        f"https://www.formula1.com/en/racing/2027/{slug}": (fx / f"race_{slug}.html").read_text(encoding="utf-8")
+        for slug in ("australia", "portugal", "turkey")
+    }
+    result = src.parse(RawSchedule(src.official_url, datetime.now(UTC), docs))
+    assert result.issues == [] and result.awaiting == [] and result.outcome is SourceOutcome.SUCCESS
+    assert len(result.sessions) == 15 and {s.season_year for s in result.sessions} == {2027}
+    assert {s.event_external_id: (s.country_code, s.timezone) for s in result.sessions} == {
+        "australia": ("AU", "Australia/Melbourne"),
+        "portugal": ("PT", "Europe/Lisbon"),
+        "turkey": ("TR", "Asia/Istanbul"),
+    }
+
+
+def test_f1_live_address_aliases_map_to_country_codes():
+    src = get_source("formula1")
+    sessions = src.parse(src.load_fixture()).sessions
+    by_event = {}
+    for s in sessions:
+        by_event.setdefault(s.event_external_id, s.country_code)
+    assert by_event["great-britain"] == "GB"
+    assert by_event["las-vegas"] == "US"
+    assert by_event["miami"] == "US"
+    assert by_event["united-arab-emirates"] == "AE"

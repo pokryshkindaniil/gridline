@@ -7,13 +7,23 @@ from pathlib import Path
 
 import httpx
 import pytest
-from gridline_sources import EntryFetchPlan, get_source
-from gridline_sources.base import SourceError
+from gridline_sources import EntryFetchPlan, ParseResult, RawSchedule, SourceOutcome, get_source
+from gridline_sources.base import SourceError, SourceNotPublished
 from gridline_sources.entries import RawEntries
 from gridline_sources.formula1 import roster
 from sqlalchemy import func, select
 
-from app.models import Driver, DriverAlias, Season, Team, TeamAlias, VehicleEntry, VehicleModel
+from app.models import (
+    Driver,
+    DriverAlias,
+    Season,
+    Session,
+    SourceRun,
+    Team,
+    TeamAlias,
+    VehicleEntry,
+    VehicleModel,
+)
 from app.seed import seed_roster  # noqa: F401
 from app.services.entries import apply_parsed_entries
 from app.sources import sync as sync_mod
@@ -21,6 +31,7 @@ from app.sources import sync as sync_mod
 from .conftest import TestSession
 
 DIR = Path(get_source("formula1").entries_dir)
+DIR_2027 = DIR.with_name("fixtures_roster_2027")
 NOW = datetime(2026, 10, 5, 9, 0, tzinfo=UTC)
 SRC = "Formula 1 (formula1.com) (season roster)"
 
@@ -326,3 +337,120 @@ def test_entries_without_canonical_links_still_serve_the_source_spelling(client,
     db.commit()
     v = client.get("/teams/ferrari", params={"series": "formula-1"}).json()["entries"][0]["vehicle"]
     assert (v["manufacturer"], v["model"], v["manufacturer_slug"]) == ("Ferrari", "SF-26", None)
+
+
+# ------------------------------------------------------------------------------------------------ 2027 pre-season
+
+STANDINGS_HEADER = (
+    "<table><thead><tr><th>Pos.</th><th>Driver</th><th>Nationality</th><th>Team</th><th>Pts.</th></tr></thead>"
+    "<tbody>{rows}</tbody></table>"
+)
+
+
+def test_2027_empty_standings_table_awaits_publication(f1):
+    raw = RawEntries(
+        f1.entries_url, NOW,
+        {k: (DIR_2027 / k).read_text(encoding="utf-8") for k in (roster.TEAMS_KEY, roster.STANDINGS_KEY)},
+        is_fixture=True,
+    )
+    r = roster.parse_roster(raw, 2027)
+    assert r.entries == [] and r.issues == [] and r.outcome is SourceOutcome.AWAITING_PUBLICATION
+    assert len(r.awaiting) == 1
+    a = r.awaiting[0]
+    assert (a.scope, a.event, a.season_year) == ("standings", None, 2027)
+    assert "No results available" in a.reason
+
+
+def test_standings_evidence_does_not_hide_markup_failures():
+    doc = (DIR_2027 / roster.STANDINGS_KEY).read_text(encoding="utf-8")
+    with pytest.raises(SourceNotPublished) as exc:
+        roster.parse_standings(doc, season_year=2027)
+    assert exc.value.awaiting.season_year == 2027
+    with pytest.raises(SourceNotPublished):
+        roster.parse_standings(STANDINGS_HEADER.format(rows=""), season_year=2027)
+    with pytest.raises(SourceError, match="no table"):
+        roster.parse_standings("<html></html>", season_year=2027)
+    with pytest.raises(SourceError, match="unexpected columns"):
+        roster.parse_standings("<table><thead><tr><th>X</th></tr></thead><tbody></tbody></table>", season_year=2027)
+    unparseable = "<tr><td>1</td><td>Nobody</td><td>GBR</td><td>Team</td><td>10</td></tr>"
+    with pytest.raises(SourceError, match="no driver rows"):
+        roster.parse_standings(STANDINGS_HEADER.format(rows=unparseable), season_year=2027)
+
+
+async def test_2027_fetch_stops_after_empty_standings_and_awaits(f1, monkeypatch):
+    calls: list[str] = []
+
+    def h(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == "/en/teams":
+            return httpx.Response(200, text=(DIR_2027 / roster.TEAMS_KEY).read_text(encoding="utf-8"))
+        if request.url.path == "/en/results/2027/drivers":
+            return httpx.Response(200, text=(DIR_2027 / roster.STANDINGS_KEY).read_text(encoding="utf-8"))
+        return httpx.Response(500, text="unexpected call")
+
+    monkeypatch.setattr(f1, "year", 2027)
+    monkeypatch.setattr(f1, "transport", httpx.MockTransport(h))
+    raw = await f1.fetch_entries(EntryFetchPlan())
+    assert calls == ["/en/teams", "/en/results/2027/drivers"]
+    r = f1.parse_entries(raw)
+    assert r.entries == [] and r.issues == [] and r.outcome is SourceOutcome.AWAITING_PUBLICATION
+
+
+async def test_2027_standings_404_or_503_is_a_failure_not_awaiting(f1, monkeypatch):
+    for status in (404, 503):
+        def h(request: httpx.Request, status=status) -> httpx.Response:
+            if request.url.path == "/en/teams":
+                return httpx.Response(200, text=(DIR_2027 / roster.TEAMS_KEY).read_text(encoding="utf-8"))
+            if request.url.path == "/en/results/2027/drivers":
+                return httpx.Response(status)
+            return httpx.Response(500)
+
+        monkeypatch.setattr(f1, "year", 2027)
+        monkeypatch.setattr(f1, "transport", httpx.MockTransport(h))
+        with pytest.raises(SourceError, match=str(status)):
+            await f1.fetch_entries(EntryFetchPlan())
+
+
+async def test_f1_2027_schedule_and_awaiting_roster_preserve_2026_data(db, series, f1, monkeypatch):
+    from app.sources.sync import sync_source
+    from tests.helpers import FakeEntrySource, FakeSource
+
+    monkeypatch.setattr(f1, "year", 2026)
+    results = await sync_mod.run_sync(["formula1"], fixtures=True, db_factory=TestSession)
+    assert [(r.kind, r.status) for r in results] == [("schedule", "success"), ("entries", "success")]
+    sessions_2026 = db.scalar(select(func.count()).select_from(Session))
+    entries_2026 = db.scalar(select(func.count()).select_from(VehicleEntry))
+    assert entries_2026 == 22
+
+    fx = Path(f1.fixture_dir) / "2027"
+    docs = {
+        f"https://www.formula1.com/en/racing/2027/{slug}": (fx / f"race_{slug}.html").read_text(encoding="utf-8")
+        for slug in ("australia", "portugal", "turkey")
+    }
+    parsed27 = f1.parse(RawSchedule(f1.official_url, NOW, docs))
+    assert {s.season_year for s in parsed27.sessions} == {2027} and parsed27.issues == []
+    fake = FakeSource(ParseResult(parsed27.sessions))
+    fake.source_id, fake.series_slug, fake.source_name = "formula1", "formula-1", "Formula 1"
+    r27 = await sync_source(fake, db_factory=TestSession)
+    assert r27.status == "success" and r27.stats.inserted == len(parsed27.sessions)
+    assert db.scalar(select(func.count()).select_from(Session)) == sessions_2026 + len(parsed27.sessions)
+    assert db.scalar(select(func.count()).select_from(Session).where(Session.status == "cancelled")) == 0
+
+    raw27 = RawEntries(
+        f1.entries_url, NOW,
+        {k: (DIR_2027 / k).read_text(encoding="utf-8") for k in (roster.TEAMS_KEY, roster.STANDINGS_KEY)},
+        is_fixture=True,
+    )
+    roster27 = roster.parse_roster(raw27, 2027)
+    assert roster27.outcome is SourceOutcome.AWAITING_PUBLICATION
+    await_src = FakeEntrySource(roster27)
+    await_src.source_id, await_src.series_slug, await_src.source_name = "formula1", "formula-1", "Formula 1"
+    await_src.entries_label = "season roster"
+    wait = await sync_mod.sync_entries(await_src, db_factory=TestSession, now=NOW)
+    assert wait.status == "awaiting_publication"
+    assert db.scalar(select(func.count()).select_from(VehicleEntry)) == entries_2026
+    run_row = db.scalar(
+        select(SourceRun).where(SourceRun.kind == "entries", SourceRun.mode == "live")
+        .order_by(SourceRun.started_at.desc())
+    )
+    assert run_row.status == "awaiting_publication" and run_row.error is None

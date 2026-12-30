@@ -8,7 +8,7 @@ from datetime import date, datetime
 from bs4 import BeautifulSoup
 from gridline_shared import slugify
 
-from ..base import SourceError, SourceIssue
+from ..base import SourceError, SourceIssue, SourceNotPublished
 from ..entries import EntryParseResult, ParsedDriver, ParsedEntry, RawEntries, clean
 
 SITE = "https://www.formula1.com"
@@ -75,7 +75,7 @@ def _driver_cell(cell) -> tuple[str, str] | None:
     return (spans[0], spans[1]) if len(spans) >= 2 and spans[0] and spans[1] else None
 
 
-def parse_standings(doc: str) -> dict[tuple[str, str], dict]:
+def parse_standings(doc: str, *, season_year: int | None = None) -> dict[tuple[str, str], dict]:
     """(first, last) → {id, slug, nationality (3-letter), team}"""
     soup = BeautifulSoup(doc, "lxml")
     table = soup.select_one("table")
@@ -85,11 +85,18 @@ def parse_standings(doc: str) -> dict[tuple[str, str], dict]:
     if header[:2] != ["Pos.", "Driver"] or "Nationality" not in header or "Team" not in header:
         raise SourceError(f"F1 driver standings: unexpected columns {header}")
     c_nat, c_team = header.index("Nationality"), header.index("Team")
+    rows = table.select("tbody tr")
+    driver_rows = [tr for tr in rows if len(tr.find_all("td")) > max(c_nat, c_team, 1)]
+    if not driver_rows:
+        placeholder = any("no results" in clean(tr.get_text(" ")).lower() for tr in rows)
+        reason = (
+            "official F1 driver standings table has no driver rows yet (No results available)"
+            if placeholder else "official F1 driver standings table has no driver rows yet"
+        )
+        raise SourceNotPublished("standings", reason, season_year=season_year)
     out = {}
-    for tr in table.select("tbody tr"):
+    for tr in driver_rows:
         cells = tr.find_all("td")
-        if len(cells) <= max(c_nat, c_team, 1):
-            continue
         a = cells[1].select_one("a[href]")
         name = _driver_cell(cells[1])
         m = re.search(r"/drivers/([A-Z0-9]+)/([a-z0-9-]+)", a["href"] if a else "")
@@ -161,7 +168,10 @@ def parse_roster(raw: RawEntries, year: int) -> EntryParseResult:
         if key not in docs:
             raise SourceError(f"F1 roster: {key} missing")
     teams = parse_team_index(docs[TEAMS_KEY])
-    standings = parse_standings(docs[STANDINGS_KEY])
+    try:
+        standings = parse_standings(docs[STANDINGS_KEY], season_year=year)
+    except SourceNotPublished as exc:
+        return EntryParseResult([], awaiting=[exc.awaiting])
     by_slug = {row["slug"]: (name, row) for name, row in standings.items()}
 
     numbers: dict[tuple[str, str], str] = {}
