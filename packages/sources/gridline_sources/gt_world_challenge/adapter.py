@@ -23,7 +23,8 @@ class GtWorldChallengeSource(MotorsportSource):
         self.fixture_dir = Path(__file__).parent / "fixtures"
         self.limitation = (
             "Parses the public per-event timetables on the official site (static HTML + JSON-LD). "
-            "If SRO changes the markup the parser fails loudly rather than guessing."
+            "Empty timetable shells on official event pages are reported as awaiting publication; "
+            "if SRO changes the markup the parser fails loudly rather than guessing."
         )
         self.entries_url = f"{SITE}/entry-lists"
         self.entries_dir = Path(__file__).parent / "entry_fixtures"

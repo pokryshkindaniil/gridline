@@ -14,7 +14,15 @@ from datetime import UTC, date, datetime, timedelta
 from bs4 import BeautifulSoup
 from gridline_shared import classify_session_type, slugify
 
-from ..base import ParsedSession, ParseResult, RawSchedule, SourceError, SourceIssue, dedupe_external_ids
+from ..base import (
+    AwaitingPublication,
+    ParsedSession,
+    ParseResult,
+    RawSchedule,
+    SourceError,
+    SourceIssue,
+    dedupe_external_ids,
+)
 
 COUNTRY_INFO = {  # country name -> (ISO-3166 alpha-2, IANA tz)
     "Spain": ("ES", "Europe/Madrid"), "Portugal": ("PT", "Europe/Lisbon"),
@@ -22,7 +30,7 @@ COUNTRY_INFO = {  # country name -> (ISO-3166 alpha-2, IANA tz)
     "Belgium": ("BE", "Europe/Brussels"), "Netherlands": ("NL", "Europe/Amsterdam"),
     "Germany": ("DE", "Europe/Berlin"), "United Kingdom": ("GB", "Europe/London"),
     "Great Britain": ("GB", "Europe/London"), "England": ("GB", "Europe/London"),
-    "Austria": ("AT", "Europe/Vienna"),
+    "Austria": ("AT", "Europe/Vienna"), "Hungary": ("HU", "Europe/Budapest"),
 }
 DAY_RE = re.compile(r"(\d{1,2})\s+([A-Za-z]+)")
 MONTHS = {m: i for i, m in enumerate(
@@ -55,7 +63,17 @@ def _offset(local: tuple[int, int], gmt: tuple[int, int]) -> timedelta:
     return timedelta(minutes=minutes)
 
 
-def parse_event(doc: str) -> list[ParsedSession]:
+def _venue(venue: str) -> tuple[str | None, str, str]:
+    """Split the JSON-LD venue into (circuit name or None, ISO country code, IANA timezone)."""
+    circuit, _, country = venue.rpartition(",")
+    country = country.strip()
+    if country not in COUNTRY_INFO:
+        raise SourceError(f"no maintained timezone mapping for country {country!r}; quarantined")
+    cc, tz = COUNTRY_INFO[country]
+    return circuit.strip() or None, cc, tz
+
+
+def parse_event(doc: str) -> tuple[list[ParsedSession], AwaitingPublication | None]:
     soup = BeautifulSoup(doc, "lxml")
     ld = _jsonld(soup)
     if ld is None:
@@ -70,15 +88,21 @@ def parse_event(doc: str) -> list[ParsedSession]:
     except (KeyError, AttributeError, ValueError) as exc:
         raise SourceError(f"unexpected GTWC event JSON-LD: {exc}") from exc
 
-    circuit, _, country = venue.rpartition(",")
-    country = country.strip()
-    if country not in COUNTRY_INFO:
-        raise SourceError(f"event {event_id}: no maintained timezone mapping for country {country!r}; quarantined")
-    cc, tz = COUNTRY_INFO[country]
-    circuit = circuit.strip() or venue
+    try:
+        circuit, cc, tz = _venue(venue)
+    except SourceError as exc:
+        raise SourceError(f"event {event_id}: {exc}") from exc
 
     tables = soup.select("div.timetable__container")
     if not tables:
+        timetable = soup.select_one("div.timetable")
+        if timetable is not None and not timetable.select("table"):
+            return [], AwaitingPublication(
+                scope=event_id,
+                reason="official event page has an empty timetable section; sessions not published yet",
+                event=event_id,
+                season_year=start_date.year,
+            )
         raise SourceError(f"GTWC event {event_id}: no timetable found; markup changed?")
 
     sessions: list[ParsedSession] = []
@@ -112,7 +136,7 @@ def parse_event(doc: str) -> list[ParsedSession]:
                 event_start_date=start_date,
                 event_end_date=end_date,
             ))
-    return sessions
+    return sessions, None
 
 
 def parse_events(raw: RawSchedule) -> ParseResult:
@@ -121,10 +145,13 @@ def parse_events(raw: RawSchedule) -> ParseResult:
         if label.endswith("calendar.html") or label == raw.source_url:
             continue  # the listing page, not an event
         try:
-            result.sessions.extend(parse_event(doc))
+            sessions, awaiting = parse_event(doc)
+            result.sessions.extend(sessions)
+            if awaiting is not None:
+                result.awaiting.append(awaiting)
         except (SourceError, KeyError, ValueError, TypeError) as exc:
             result.issues.append(SourceIssue(label.rsplit("/", 1)[-1], f"{type(exc).__name__}: {exc}"))
-    if not result.sessions and not result.issues:
+    if not result.sessions and not result.issues and not result.awaiting:
         raise SourceError("GTWC: no sessions parsed from any document")
     result.sessions = dedupe_external_ids(result.sessions)
     return result
